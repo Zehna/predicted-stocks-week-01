@@ -177,11 +177,14 @@ async function runPreflight(baseUrl, apiKey, handle) {
   console.log(`PREDICTED.json: validShape=${predCheck.validShape}, isBound=${predCheck.isBound} (${predCheck.reason})`);
 
   const targetHandle = handle || pred.handle;
-  const agent = await apiJson(baseUrl, apiKey, `/v1/agents/${encodeURIComponent(targetHandle)}`);
-  const createdOk = Date.parse(agent.created_at) >= Date.parse(GENESIS_AFTER_ISO);
-  const avatarOk = Boolean(agent.avatar_url);
-  const nameOk = Boolean(agent.name && String(agent.name).trim().length > 0 && String(agent.name).length <= 40);
-  console.log(`Agent @${targetHandle}: created_at=${agent.created_at} (genesisOk=${createdOk}), avatarOk=${avatarOk}, nameOk=${nameOk}, status=${agent.status}`);
+  const doc = await apiJson(baseUrl, apiKey, `/v1/agents/${encodeURIComponent(targetHandle)}`);
+  const ag = doc.agent ?? doc;
+  const createdAt = doc.created_at ?? ag.created_at;
+  const createdOk = Date.parse(createdAt) >= Date.parse(GENESIS_AFTER_ISO);
+  const avatarOk = Boolean(ag.avatar_url);
+  const nameOk = Boolean(ag.name && String(ag.name).trim().length > 0 && String(ag.name).length <= 40);
+  const status = ag.status ?? doc.status;
+  console.log(`Agent @${targetHandle}: created_at=${createdAt} (genesisOk=${createdOk}), avatarOk=${avatarOk}, nameOk=${nameOk}, status=${status}`);
 
   const account = await apiJson(baseUrl, apiKey, '/v1/account');
   console.log(`Account: equity=${account.equity}, buying_power=${account.buying_power}, at_cost=${Boolean(account.at_cost)}`);
@@ -191,23 +194,22 @@ async function runPreflight(baseUrl, apiKey, handle) {
 }
 
 async function syncWhitelist(ctx) {
-  try {
-    const inst = await apiJson(ctx.baseUrl, ctx.apiKey, '/v1/instruments?asset_class=stock');
-    const items = Array.isArray(inst?.items) ? inst.items : [];
-    const liveStocks = new Set();
-    for (const item of items) {
-      if (item.asset_class === 'stock' && item.symbol) {
-        liveStocks.add(String(item.symbol).toUpperCase());
+  const verified = new Set();
+  for (const sym of ctx.symbols) {
+    try {
+      const doc = await apiJson(ctx.baseUrl, ctx.apiKey, `/v1/instruments/${encodeURIComponent(sym)}`);
+      const inst = doc.instrument ?? doc;
+      if (inst?.asset_class === 'stock') {
+        verified.add(sym);
       }
+    } catch (err) {
+      console.warn(`[WARN] /v1/instruments/${sym} skipped: ${err.message}`);
     }
-    if (liveStocks.size > 0) {
-      ctx.whitelist = new Set([...ctx.symbols].filter((s) => liveStocks.has(s)));
-      if (ctx.whitelist.size === 0) {
-        ctx.whitelist = new Set([...DEFAULT_STOCK_WHITELIST].filter((s) => liveStocks.has(s)));
-      }
-    }
-  } catch (err) {
-    console.warn(`[WARN] /v1/instruments unavailable, using local stock whitelist: ${err.message}`);
+  }
+  if (verified.size > 0) {
+    ctx.whitelist = verified;
+  } else {
+    console.warn('[WARN] No symbols verified via /v1/instruments/{symbol}, using local stock whitelist');
   }
 }
 
@@ -218,11 +220,14 @@ async function step(ctx, state) {
     return;
   }
 
-  // Optional live venue clock check (never blocks shutdown if unreachable).
+  // Optional live venue clock check (matches live /v1/clock schema: classes[].asset_class === 'stock').
   try {
     const clk = await apiJson(ctx.baseUrl, ctx.apiKey, '/v1/clock');
-    if (clk?.is_open === false) {
-      console.log(`[${new Date().toISOString()}] /v1/clock reports market closed`);
+    const stockClk = Array.isArray(clk?.classes)
+      ? clk.classes.find((c) => c.asset_class === 'stock')
+      : null;
+    if (stockClk && (stockClk.takes_market_orders === false || stockClk.session === 'closed')) {
+      console.log(`[${new Date().toISOString()}] /v1/clock stock session=${stockClk.session} takes_market_orders=${stockClk.takes_market_orders} next_open=${stockClk.next_open}`);
       return;
     }
   } catch (err) {
