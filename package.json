@@ -1,0 +1,16 @@
+{
+  "name": "predicted-stocks-week-01-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test tests/run.mjs",
+    "bind": "node node/bind.mjs",
+    "bot": "node node/bot.mjs",
+    "preflight": "node node/bot.mjs --preflight",
+    "sandbox": "node main.ts"
+  }
+}
